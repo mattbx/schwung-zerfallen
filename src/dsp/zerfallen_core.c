@@ -10,7 +10,7 @@
  *   │                                  × feedback                  │
  *   └── write loop[pos] ◄──────────────────────────────────────────┘
  *
- *      out = dry·(1−mix) + loopread·mix, through the safety limiter.
+ *      out = dry·(1−mix)·monitor + loopread·mix, through the safety limiter.
  *
  * The aging filters sit INSIDE the feedback path, so their effect
  * compounds per generation: with age=0.15, pass 1 barely dulls the
@@ -18,7 +18,9 @@
  * instrument.
  *
  * Realtime safety: zf_process allocates nothing, takes no locks, and
- * calls no I/O. All allocation happens in zf_init.
+ * calls no I/O. All allocation happens in zf_init. Sample loading
+ * (zf_load_samples) is off the audio thread — the wrapper only calls
+ * it from set_param, which the chain host serializes off SPI.
  */
 
 #include "zerfallen_core.h"
@@ -87,6 +89,7 @@ int zf_init(zf_state_t *s) {
     s->mix          = 0.5f;
     s->record       = 1;
     s->monitor_input= 1;
+    s->has_source_file = 0;
 
     s->fb_sm = s->feedback;
     s->mix_sm = s->mix;
@@ -112,6 +115,7 @@ void zf_clear(zf_state_t *s) {
     s->xfade_remain = 0;
     s->generation = 0;
     s->loop_rms = 0.0f;
+    s->has_source_file = 0;   /* cleared loop = back to normal live-input mode */
 }
 
 /* ------------------------------------------------------------------ */
@@ -145,7 +149,62 @@ void zf_set_mix(zf_state_t *s, float mix) {
 }
 
 void zf_set_record(zf_state_t *s, int on) {
-    s->record = on ? 1 : 0;
+    int new_rec = on ? 1 : 0;
+    /* Turning record ON invalidates any loaded source: the user is now
+     * capturing new material, so restore normal (dry+wet) monitor mode.
+     * Turning record OFF leaves has_source_file alone — if a file was
+     * loaded, we stay in wet-only mode; if not, monitor was already on. */
+    if (new_rec && !s->record) s->has_source_file = 0;
+    s->record = new_rec;
+}
+
+/* ------------------------------------------------------------------ */
+/* v0.1.1: sample load                                                  */
+
+void zf_load_samples(zf_state_t *s, const float *samples, int frames, int channels) {
+    if (!s->buf || !samples || frames <= 0 || channels <= 0) return;
+
+    if (frames > ZF_MAX_LOOP_SAMPLES) frames = ZF_MAX_LOOP_SAMPLES;
+    if (frames < 64) frames = 64;   /* silence-pad tiny files up to min loop */
+
+    /* Wipe buffer + all filter/DC/limiter state — we're starting fresh. */
+    memset(s->buf, 0, (size_t)ZF_MAX_LOOP_SAMPLES * 2 * sizeof(float));
+    memset(s->age_lp, 0, sizeof(s->age_lp));
+    memset(s->age_hp, 0, sizeof(s->age_hp));
+    memset(s->dc_x1, 0, sizeof(s->dc_x1));
+    memset(s->dc_y1, 0, sizeof(s->dc_y1));
+    memset(s->lim_env, 0, sizeof(s->lim_env));
+
+    /* Copy samples into the ring. Mono → duplicate; stereo → L,R;
+     * higher channel counts → take first two only. */
+    for (int f = 0; f < frames; f++) {
+        float l, r;
+        if (channels == 1) {
+            l = r = samples[f];
+        } else {
+            l = samples[f * channels];
+            r = samples[f * channels + 1];
+        }
+        /* Clamp to safe range — loaded content shouldn't exceed |1|
+         * but we bound it defensively to match the live-capture write path. */
+        s->buf[2 * f]     = clampf(l, -1.0f, 1.0f);
+        s->buf[2 * f + 1] = clampf(r, -1.0f, 1.0f);
+    }
+
+    /* Loop length now matches the loaded file. Skip pending-len xfade —
+     * we've replaced everything anyway. */
+    s->loop_len     = frames;
+    s->pending_len  = frames;
+    s->loop_len_sec = (float)frames / (float)ZF_SAMPLE_RATE;
+    s->pos          = 0;
+    s->xfade_remain = 0;
+    s->generation   = 0;
+    s->loop_rms     = 0.0f;
+
+    /* Auto-disable record so the loaded material doesn't get overwritten
+     * by whatever's coming in the input; user can re-enable it manually. */
+    s->record          = 0;
+    s->has_source_file = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -167,6 +226,11 @@ void zf_process(zf_state_t *s, const float *in, float *out, int frames) {
     }
 
     float rms_acc = 0.0f;
+
+    /* v0.1.1: when a source file is loaded, force dry monitor off so the
+     * mix knob acts as wet-only — the user loaded material to disintegrate
+     * IT, not mix it against silent input. */
+    float mon = (s->monitor_input && !s->has_source_file) ? 1.0f : 0.0f;
 
     for (int i = 0; i < frames; i++) {
         s->fb_sm    += sm * (s->feedback - s->fb_sm);
@@ -233,7 +297,6 @@ void zf_process(zf_state_t *s, const float *in, float *out, int frames) {
 
         /* --- output mix + safety limiter --- */
         float wet_l = rd_l, wet_r = rd_r;
-        float mon = s->monitor_input ? 1.0f : 0.0f;
         float o_l = dry_l * (1.0f - s->mix_sm) * mon + wet_l * s->mix_sm;
         float o_r = dry_r * (1.0f - s->mix_sm) * mon + wet_r * s->mix_sm;
 

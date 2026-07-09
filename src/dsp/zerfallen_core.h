@@ -11,8 +11,9 @@
  * Loops model, not a tape-machine emulation.
  *
  * v0.1 scope: looper core + aging (generational LP/HP creep) + drive
- * saturation + DC block + always-on safety limiter. Warp / dropout /
- * dust arrive in v0.2.
+ * saturation + DC block + always-on safety limiter.
+ * v0.1.1: load pre-recorded WAV as source; wet-only mix when loaded.
+ * v0.2: warp / dropout / dust; variable-speed read; source scanning.
  *
  * Audio: 44100 Hz, stereo, block-based float processing. The wrapper
  * converts int16 <-> float at block boundaries.
@@ -41,6 +42,14 @@ typedef struct {
     float mix;            /* 0.0 .. 1.0   dry/wet */
     int   record;         /* 0/1 gate: input feeds the loop */
     int   monitor_input;  /* 0/1: pass dry input to output (default 1) */
+
+    /* ---- v0.1.1: source-file state ----
+     * When set, the loop was populated from a loaded WAV rather than
+     * live capture. Wet-only output mode kicks in (dry monitor forced
+     * off) so the mix knob works against the loop, not against silence.
+     * Cleared automatically when record turns on or clear fires.
+     */
+    int   has_source_file;
 
     /* ---- internal state ---- */
     float *buf;           /* interleaved stereo ring, ZF_MAX_LOOP_SAMPLES frames */
@@ -85,6 +94,16 @@ void zf_set_age(zf_state_t *s, float age);
 void zf_set_drive(zf_state_t *s, float drive);
 void zf_set_mix(zf_state_t *s, float mix);
 void zf_set_record(zf_state_t *s, int on);
+
+/* v0.1.1: load pre-decoded samples into the loop buffer.
+ * samples: interleaved float, `channels` channels, `frames` frames per channel.
+ * The core stays dep-free — the wrapper handles WAV decoding and hands us
+ * ready-to-write float data. Mono is duplicated to stereo; excess channels
+ * discarded (L,R only). Content longer than ZF_MAX_LOOP_SAMPLES is truncated.
+ * On return: loop_len = frames (clamped), record forced off, has_source_file=1,
+ * aging/DC/limiter state cleared, playhead at 0.
+ */
+void zf_load_samples(zf_state_t *s, const float *samples, int frames, int channels);
 
 /* process: in/out interleaved stereo float, frames per call arbitrary
  * (Schwung uses 128). in may equal out. */

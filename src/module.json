@@ -2,8 +2,8 @@
   "id": "zerfallen",
   "name": "Zerfallen",
   "abbrev": "ZERF",
-  "version": "0.1.0",
-  "description": "Destructive generational loop degradation - a feedback looper whose feedback path is a decay chain. Every pass is irreversible.",
+  "version": "0.1.1",
+  "description": "Destructive generational loop degradation - a feedback looper whose feedback path is a decay chain. Every pass is irreversible. Loads WAV files as source material.",
   "author": "Matt Barron",
   "license": "MIT",
   "dsp": "zerfallen.so",
@@ -79,6 +79,15 @@
               "type": "enum",
               "options": ["-", "Clear!"],
               "default": "-"
+            },
+            {
+              "key": "source_file",
+              "label": "Load WAV",
+              "type": "filepath",
+              "root": "/data/UserData/UserLibrary/Samples",
+              "start_path": "/data/UserData/UserLibrary/Samples",
+              "filter": ".wav",
+              "default": ""
             }
           ],
           "knobs": [

@@ -1,5 +1,6 @@
 proto/zf_proto
 proto/dr_wav.h
+src/dsp/dr_wav.h
 build/
 dist/
 *.wav
